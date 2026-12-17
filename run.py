@@ -64,7 +64,7 @@ def trial(job):
             contacts=observe(env)
             start=perf_counter()
             try:
-                a,pred,decision=control(z,contacts)
+                a,pred,decision=control(z,contacts,env)
             except (cp.error.SolverError, RuntimeError) as err:
                 status,reason='solver_failure',str(err)
                 break

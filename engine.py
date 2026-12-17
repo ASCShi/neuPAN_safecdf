@@ -10,7 +10,7 @@ sys.path[:0]=[str(HERE)]
 import irsim
 from irsim.lib.handler.kinematics_handler import KinematicsHandler, register_kinematics
 from density_utils.vrx import VRXConfig, advance, trim
-from density_utils.traffic import Contact, cloud, rot
+from density_utils.traffic import Contact, rot
 from neupan import neupan
 import torch
 torch.set_num_threads(1)
@@ -91,7 +91,9 @@ def write_world(folder,case,seed):
     robot=dict(name='usv',kinematics=dict(name='twin_vrx'),state=x.tolist(),state_dim=6,
                velocity=[float(trim(x[3]))]*2,goal=route[-1].tolist()+[0.],goal_threshold=.25,
                shape=dict(name='rectangle',length=cfg.length,width=cfg.width),color='#137D77',
-               plot=dict(show_arrow=False,show_trajectory=True))
+               plot=dict(show_arrow=False,show_trajectory=True),
+               sensors=[dict(name='lidar2d',range_min=0.,range_max=40.,angle_range=float(2*np.pi),
+                             number=360,noise=False,has_velocity=True,offset=[0.,0.,0.])])
     blocks=[]
     for c in contacts:
         block=dict(name=c.id,shape=dict(name='polygon',vertices=c.offsets.tolist()),
@@ -113,13 +115,34 @@ def environment(path,seed,live=False):
 
 
 def observe(env):
-    """Read the simulator's tracked footprints and velocities, with no future samples."""
+    """Ground-truth footprints. Used for logs and clearance, not as the planner cloud."""
     out=[]
     for o in env.obstacle_list:
         p=o.state[:2,0].copy()
         v=np.zeros(2) if o.static else np.asarray(o.velocity_xy).reshape(2)
-        out.append(Contact(o.id,p,v,np.array(o.geometry.exterior.coords[:-1])-p,vessel=not o.static))
+        out.append(Contact(str(o.name),p,v,np.array(o.geometry.exterior.coords[:-1])-p,vessel=not o.static))
     return out
+
+
+def lidar_view(env,heading):
+    """Body-frame hits from the onboard lidar. Hidden faces produce no points."""
+    lidar=env.robot.lidar
+    if lidar is None:
+        raise RuntimeError('The ship has no lidar2d sensor')
+    scan=lidar.get_scan()
+    ranges=np.asarray(scan['ranges'],float)
+    valid=np.asarray(scan['valid'],bool)
+    angles=np.linspace(scan['angle_min'],scan['angle_max'],ranges.size)
+    keep=valid & (ranges<scan['range_max']-0.02)
+    if not np.any(keep):
+        points=np.empty((2,0))
+        velocity=np.empty((2,0))
+    else:
+        ang,rng=angles[keep],ranges[keep]
+        points=np.vstack([rng*np.cos(ang),rng*np.sin(ang)])
+        velocity=(np.asarray(scan['velocity'],float)[:,keep].T@rot(heading)).T
+    seen={str(o.name) for o in env.robot.get_lidar_detected_objects()}
+    return points,velocity,seen
 
 
 def execute(env,a):
@@ -139,7 +162,7 @@ class Pilot:
         self.ctrl.cur_vel_array=np.tile(self.ctrl.prev[:,None],(1,cfg.horizon))
         self.last=x[2]
 
-    def __call__(self,x,obs):
+    def __call__(self,x,obs,env):
         pilot=self.ctrl
         # Plan in a frame attached to the current pose. Rotate retained encounter
         # decisions as the local frame changes. Forces remain port and starboard.
@@ -151,9 +174,11 @@ class Pilot:
         self.last=x[2]
         axes=rot(x[2])
         pilot.route=(self.route-x[:2])@axes
-        tracks=[Contact(o.id,(o.center-x[:2])@axes,o.velocity@axes,o.offsets@axes,vessel=o.vessel) for o in obs]
+        points,velocity,seen=lidar_view(env,x[2])
+        tracks=[Contact(o.id,(o.center-x[:2])@axes,o.velocity@axes,o.offsets@axes,vessel=o.vessel)
+                for o in obs if o.id in seen]
         local=np.r_[np.zeros(3),x[3:]]
-        a,info=pilot(local,*cloud(tracks),tracks=tracks)
+        a,info=pilot(local,points,velocity,tracks=tracks)
         pred=np.column_stack(info['opt_state_list']).T.copy()
         pred[:,:2]=pred[:,:2]@axes.T+x[:2]
         pred[:,2]+=x[2]

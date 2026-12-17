@@ -2,7 +2,19 @@
 
 这个文件夹是从 `D:\CDF` 里**复制**出来的 NeuPAN + Safe CDF 船舶避碰程序。原来的 `ir_ship`、`NeuPAN-main`、`safe_control_density-main`、`ir-sim-main` 和 `ship_study` 都没有移动或改动。
 
-它只跑一种方法：`SafeCDF`。规划器是 NeuPAN 的滚动时域凸 MPC，代价里加上 Safe CDF 的密度运输、分阶段净距、转弯圆和会遇方向偏好。仿真船和预测船用同一个双推进器三自由度离散模型。
+它只跑一种方法：`SafeCDF`。规划器是 NeuPAN 的滚动时域凸 MPC，代价里加上 Safe CDF 的密度运输、分阶段净距、转弯圆和会遇方向偏好。仿真船和预测船用同一个双推进器三自由度离散模型。本船带一台激光雷达，避碰点来自扫描，不再沿已知轮廓取样。
+
+## 激光雷达输入
+
+雷达装在船中心，使用 IR-SIM 的 `lidar2d`。水平 360°，360 条射线，最远 40 m，不加噪声。每步只把打中障碍表面的点送给 DUNE 和 CDF。被挡住的一面没有点。点的速度是该束射线打中的那个物体的速度，再转到本船坐标系。40 m 以外或没有回波的射线不进入规划。
+
+会遇规则只处理当前雷达打中的物体。这些物体的中心、速度和外形仍用仿真里的真实值，不是从残缺点云里估计的。净距统计也用真实轮廓，用来判断实际有没有碰上。
+
+对遇场景的四个时刻画在 `media/lidar_head.png`。青色是本船，浅色多边形是对方的真实船形，红点是雷达命中点。重新生成：
+
+```text
+python plot_lidar.py
+```
 
 ## 它是什么
 
@@ -11,7 +23,7 @@
 1. IR-SIM 用 `twin_vrx` 积分本船。障碍物按当前速度匀速外推。
 2. 规划在当前艏向的局部坐标系里进行。输出是左、右推力，单位牛顿。
 3. 会遇逻辑把运动目标分成追越、对遇、让路、直航或被追越，并记住已经选定的一侧。
-4. 障碍边界按 0.2 m 采样，沿速度铺成未来 25 步的点流。
+4. 读取本船激光雷达。命中点沿该束射线对应的物体速度铺成未来 25 步的点流。
 5. DUNE 网络把每个点映成矩形船体的潜距离系数。
 6. NRMP 在标称轨迹上把船模线性化，拼上跟踪代价和 Safe CDF 软约束，用 CLARABEL 求解。
 7. 最优推力再用非线性船模积回状态。这个 PAN 循环做 2 次。
@@ -123,8 +135,10 @@ python run.py --cases overtake --seeds 1 --live
 
 | 路径 | 来源 | 作用 |
 |---|---|---|
-| `run.py` | `ir_ship/benchmark.py` | 启动入口。生成地图、调用规划器、写日志 |
-| `engine.py` | `ir_ship/engine.py` | 注册 `twin_vrx`，读仿真观测，调用 `neupan.ship` |
+| `run.py` | `ir_ship/benchmark.py` | 启动入口。生成带雷达的地图、调用规划器、写日志 |
+| `engine.py` | `ir_ship/engine.py` | 注册 `twin_vrx`，把雷达命中点送给 `neupan.ship` |
+| `plot_lidar.py` | 本目录 | 画出对遇过程中的雷达命中点 |
+| `media/lidar_head.png` | `plot_lidar.py` | 对遇场景的雷达避碰图 |
 | `neupan/` | `NeuPAN-main/neupan` | PAN、DUNE、NRMP，以及船舶版 `ship.py` |
 | `density_utils/` | `safe_control_density-main/density_utils` | 船模、CDF 代价、会遇和障碍点云。只复制了这条链路用到的文件 |
 | `irsim/` | `ir-sim-main/irsim` | IR-SIM 2.12.1 |
@@ -132,7 +146,7 @@ python run.py --cases overtake --seeds 1 --live
 | `checkpoint/geometry.npy` | `ship_study/geometry.npy` | 与权重对应的矩形 `G, h` |
 | `licenses/` | 三个上游 LICENSE | GPL-3.0 与 MIT |
 
-`engine.py` 和 `run.py` 相对原文件只改了导入路径和入口范围：去掉 RDA，检查点改到本目录 `checkpoint/`，默认结果目录改成 `runs/`。规划、船模和求解调用与原来的 SafeCDF 相同。
+`engine.py` 和 `run.py` 相对原文件去掉了 RDA，检查点改到本目录 `checkpoint/`，默认结果目录是 `runs/`。规划时的障碍点改为船载 `lidar2d` 的命中点。船模和 CLARABEL 求解与原来的 SafeCDF 相同。
 
 ## 许可证
 
