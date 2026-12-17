@@ -47,7 +47,13 @@ y+ = y + dt * (u+ sin ψ+ + v+ cos ψ+)
 - `max_iter=120`
 - 状态不是 `optimal` 时这一步记为求解失败
 
-这不是原来 NeuPAN 的 `CvxpyLayer` / ECOS 反传层，也没有连接 `mpc_casadi.cpp` 或 ROS。
+这里没有使用原版 NeuPAN 的 `CvxpyLayer` / ECOS，也没有连接 `mpc_casadi.cpp` 或 ROS。
+
+原版 NRMP 把同一个凸问题放进 `CvxpyLayer`，默认用 ECOS 求解。`diffcp` 可以对 ECOS 的解求梯度，训练时代价权重和 DUNE 输出才能穿过 MPC 反传。船用 `ShipNRMP` 只在每个控制周期求左右推力：DUNE 权重已经在 `checkpoint/ship.pth` 里，PAN 前向使用 `torch.no_grad()`，没有损失要送回求解器。因此 `construct_prob()` 之后直接调用 `problem.solve()`，不再包一层可微求解器。
+
+船模也换了填参方式。状态是 6 维，控制是左右推力；`A, B, C`、船体净距和 CDF 系数每步用 NumPy 写进 CVXPY 参数。这些参数服务于当次推理。再接回 `CvxpyLayer` 只会恢复训练接口，不会改变求出来的推力。
+
+ECOS 和 CLARABEL 都是内点法，解的仍是 NeuPAN 原来的 DPP 凸 MPC。ECOS 是 C 语言写的二阶锥求解器，配合 `CvxpyLayer` 用于边解边训练，热启动不稳定，问题病态时也更容易失败。CLARABEL 是 Rust 写的较新内点法，能处理的锥更多，数值上通常更稳，并且支持把上一次的解作为热启动。本目录用它做前向求解，容差见上面的列表。两边推力落在各自收敛容差内；差别是求解速度、失败率和能不能反传，不是船舶模型。
 
 DUNE 本身是前向网络，不在 CLARABEL 里面训练。检查点 `checkpoint/ship.pth` 配合同目录的 `geometry.npy`。网络是逐点 MLP：输入船体坐标系中的障碍点（2 维），隐层宽 32，Linear、LayerNorm、Tanh 和 ReLU 交替，输出矩形四条边的非负对偶变量。加载时会核对几何是否仍是这艘 5 × 2.8 m 的船。
 
